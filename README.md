@@ -97,6 +97,8 @@ app.use(
 
 **Config precedence:** explicit config > environment variables > schema defaults
 
+**Default scope:** when `authorizationParams.scope` is omitted, `@auth0/auth0-server-js` requests `openid profile email offline_access`. A custom `scope` is sent as is and must contain `openid`; add `offline_access` if you need refresh tokens.
+
 > **Known limitation:** Configuration is captured from the first request (singleton pattern). Multi-tenant deployments where different requests have different environment bindings (e.g., Cloudflare Workers with per-route env) should use separate `auth0()` middleware instances with explicit config objects rather than relying on environment variables.
 
 ## Middleware Reference
@@ -269,17 +271,21 @@ const res = await fetch('https://api.example.com/data', {
 
 ```typescript
 const { accessToken } = await getAccessToken(c, {
-  audience: 'https://api.myapp.com', // must match the configured audience (see below)
-  scope: 'read:data',                // partitions the per-request token cache
-  refresh: true,                     // force a refresh, bypassing the cache
+  audience: 'https://api.myapp.com', // token for this audience
+  scope: 'read:data',                // merged with the configured scope
+  mergeScopes: false,                // send only the scope passed in this call
+  refresh: true,                     // force a refresh
 })
 ```
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `audience` | `string` | Target audience. The underlying client binds its audience once (from `authorizationParams.audience`), so this must equal the configured audience. Passing a different value throws `Auth0Error` with code `unsupported_audience_override` (HTTP 400) rather than silently returning a token for the wrong audience. |
-| `scope` | `string` | Scope hint used to partition the per-request cache so different scopes never share a cached token. |
-| `refresh` | `boolean` | When `true`, bypass any cached in-flight token for this key and force a fresh request. Default `false`. |
+| `audience` | `string` | Audience of the token. Defaults to the login audience. Requires Multi-Resource Refresh Token (MRRT); without it Auth0 ignores the audience and returns a token for the login audience. |
+| `scope` | `string` | Scope to request. By default it is merged with the configured `authorizationParams.scope`; if none is configured it is sent as is. Auth0 may grant fewer scopes than requested; check the returned `scope`. |
+| `mergeScopes` | `boolean` | Set `false` to send only the `scope` passed in this call, without merging in the configured scope, for a narrower token. Default `true`. |
+| `refresh` | `boolean` | Skip the cached token and exchange the refresh token. Default `false`. |
+
+> **Upgrade note:** a different `audience` no longer throws `unsupported_audience_override`; it is forwarded to Auth0.
 
 > **Note:** For connection-scoped tokens (e.g., Google OAuth2), use `getAccessTokenForConnection()` instead.
 

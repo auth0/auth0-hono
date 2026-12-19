@@ -1,5 +1,4 @@
 import { getClient } from '@/config/index.js';
-import { Auth0Error } from '@/errors/Auth0Error.js';
 import { mapServerError } from '@/errors/errorMap.js';
 import { REFRESH_CACHE_KEY } from '@/lib/constants.js';
 import { TokenSet } from '@auth0/auth0-server-js';
@@ -19,26 +18,23 @@ export type Auth0TokenSet = TokenSet;
  */
 export interface GetAccessTokenOptions {
   /**
-   * Target audience for the access token.
-   *
-   * The underlying `@auth0/auth0-server-js` client binds its audience once, at
-   * construction time (from `authorizationParams.audience`), and does not accept
-   * a per-call audience. To fail loud rather than silently return a token for the
-   * wrong audience, passing an `audience` that differs from the configured one
-   * throws an {@link Auth0Error} with code `unsupported_audience_override`.
-   * Passing the same audience as configured (or omitting it) is always allowed.
+   * Target audience for the access token. Defaults to the audience of the latest login.
+   * Requires Multi-Resource Refresh Token (MRRT) to be enabled in Auth0.
    */
   audience?: string;
   /**
-   * Scope hint used to partition the per-request token cache. Distinct scopes are
-   * cached separately so callers requesting different scopes never share a cached
-   * token. Note: the server-js client determines the scope actually requested;
-   * this value affects cache keying, not the upstream token request.
+   * Scope for the access token. By default merged with the configured
+   * `authorizationParams.scope` (sent as is if none is configured), unless `mergeScopes`
+   * is `false`. Auth0 may grant fewer scopes than requested; check the returned `scope`.
    */
   scope?: string;
   /**
-   * When `true`, bypass any cached in-flight token for this key and force a fresh
-   * `getAccessToken` call. Default: `false`.
+   * Set to `false` to send only the `scope` passed in this call, without merging in the
+   * configured scope (a narrower token). Default: `true`. Ignored without `scope`.
+   */
+  mergeScopes?: boolean;
+  /**
+   * When `true`, skip the cached token and exchange the refresh token. Default: `false`.
    */
   refresh?: boolean;
 }
@@ -47,14 +43,16 @@ export interface GetAccessTokenOptions {
  * Compute the per-request refresh-cache key for the given options.
  *
  * No options (or neither audience nor scope) → `'__default__'`, preserving the
- * original cache key so existing callers hit the same entry. Otherwise the key
- * is `"<audience>:<scope>"` so distinct audience/scope pairs are isolated.
+ * original cache key so existing callers hit the same entry. Otherwise the key is the
+ * JSON encoding of `[audience, scope, scopeAlone]`; a plain `audience:scope` join is
+ * ambiguous because both values contain `:`. `scopeAlone` is `true` for `mergeScopes: false`.
  */
 function computeCacheKey(options?: GetAccessTokenOptions): string {
   if (!options || (!options.audience && !options.scope)) {
     return '__default__';
   }
-  return `${options.audience ?? ''}:${options.scope ?? ''}`;
+  const scopeAlone = Boolean(options.scope) && options.mergeScopes === false;
+  return JSON.stringify([options.audience ?? '', options.scope ?? '', scopeAlone]);
 }
 
 /**
@@ -66,8 +64,8 @@ function computeCacheKey(options?: GetAccessTokenOptions): string {
  * - Session cache invalidation after refresh
  * - Proper error mapping
  *
- * NOTE: The token audience is determined by `authorizationParams.audience` in the
- * auth0() middleware config.
+ * NOTE: Without options, the token audience is determined by
+ * `authorizationParams.audience` in the auth0() middleware config.
  * For connection-scoped tokens, use `getAccessTokenForConnection()`.
  *
  * @param c - Hono context
@@ -92,24 +90,6 @@ function computeCacheKey(options?: GetAccessTokenOptions): string {
  */
 export async function getAccessToken(c: Context, options?: GetAccessTokenOptions): Promise<Auth0TokenSet> {
   const { client, configuration } = getClient(c);
-
-  // Fail loud on a per-call audience that differs from the configured one:
-  // server-js binds audience per client instance, so we cannot honor an override.
-  if (options?.audience) {
-    const configuredAudience = configuration.authorizationParams?.audience;
-    if (options.audience !== configuredAudience) {
-      throw new Auth0Error(
-        'Per-call audience override is not supported',
-        400,
-        'unsupported_audience_override',
-        {
-          description: `The requested audience "${options.audience}" does not match the configured audience${
-            configuredAudience ? ` "${configuredAudience}"` : ''
-          }. Configure authorizationParams.audience on the auth0() middleware instead.`,
-        }
-      );
-    }
-  }
 
   // Cache key: '__default__' preserves original behavior for option-less calls;
   // otherwise partition by audience/scope so tokens never bleed across keys.
@@ -141,13 +121,13 @@ export async function getAccessToken(c: Context, options?: GetAccessTokenOptions
     refreshCache = cached;
   }
 
-  // Force-refresh: drop any in-flight/cached promise for this key first.
-  if (options?.refresh) {
-    refreshCache.delete(cacheKey);
-  }
+  // Forced refreshes use a separate key so concurrent ones share ONE exchange (two exchanges
+  // with the same refresh token trip rotation reuse detection) without discarding the shared entry.
+  const forcedKey = `refresh:${cacheKey}`;
+  const lookupKey = options?.refresh ? forcedKey : cacheKey;
 
   // Check if another handler is already refreshing this key
-  let promise = refreshCache.get(cacheKey);
+  let promise = refreshCache.get(lookupKey);
   if (!promise) {
     // No in-flight refresh — create new promise
     // server-js client.getAccessToken() handles:
@@ -155,10 +135,22 @@ export async function getAccessToken(c: Context, options?: GetAccessTokenOptions
     // - Refreshing if needed
     // - Persisting new token to state store
     // - Returning full TokenSet (not just string)
-    promise = client.getAccessToken(c);
+    //
+    // Per-call options are forwarded to server-js; with none set the original call is kept.
+    const tokenOptions = {
+      ...(options?.audience ? { audience: options.audience } : {}),
+      ...(options?.scope ? { scope: options.scope } : {}),
+      ...(options?.mergeScopes !== undefined ? { mergeScopes: options.mergeScopes } : {}),
+      ...(options?.refresh ? { refresh: true } : {}),
+    };
+    promise = Object.keys(tokenOptions).length > 0 ? client.getAccessToken(tokenOptions, c) : client.getAccessToken(c);
 
-    // Cache the promise so concurrent calls await the same refresh
+    // Cache the promise so concurrent calls await the same refresh; a forced refresh also
+    // becomes the entry plain calls reuse.
     refreshCache.set(cacheKey, promise);
+    if (options?.refresh) {
+      refreshCache.set(forcedKey, promise);
+    }
   }
 
   // Wait for refresh (whether cached or in-flight)
@@ -173,6 +165,7 @@ export async function getAccessToken(c: Context, options?: GetAccessTokenOptions
   } catch (err) {
     // On error, remove stale promise from cache so next call attempts fresh refresh
     refreshCache.delete(cacheKey);
+    refreshCache.delete(forcedKey);
 
     // Also invalidate session cache (same as success path)
     invalidateSessionCache(c);

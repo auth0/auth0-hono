@@ -64,6 +64,7 @@ interface OIDCAuthorizationRequestParams {
    * Space-delimited list of scopes being requested.
    * For OpenID Connect flows, this SHOULD include 'openid'.
    * Common scopes include: 'profile', 'email', 'address', 'phone'.
+   * When omitted, @auth0/auth0-server-js applies its default ('openid profile email offline_access').
    * @recommended
    * @example 'openid profile email'
    */

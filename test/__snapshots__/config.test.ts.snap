@@ -6,7 +6,6 @@ exports[`Configuration Parser > should parse a valid configuration 1`] = `
   "authRequired": true,
   "authorizationParams": {
     "response_type": "code",
-    "scope": "openid profile email",
   },
   "baseURL": "https://app.example.com",
   "clientAuthMethod": "client_secret_basic",

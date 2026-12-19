@@ -66,10 +66,10 @@ describe('ConfigurationSchema', () => {
   });
 
   describe('authorizationParams defaults', () => {
-    it('applies response_type and scope defaults when omitted', () => {
+    it('applies the response_type default and leaves scope unset (server-js supplies its default)', () => {
       const parsed = ConfigurationSchema.parse(validConfig());
 
-      expect(parsed.authorizationParams).toEqual({ response_type: 'code', scope: 'openid profile email' });
+      expect(parsed.authorizationParams).toEqual({ response_type: 'code' });
     });
   });
 });

@@ -13,11 +13,11 @@ const numberOrInfinity = (num = z.number(), inf: number[] = [Infinity, -Infinity
 const createAuthParamsSchema = () => {
   return z.looseObject({
     response_type: z.enum(['id_token', 'code id_token', 'code']).optional().default('code'),
+    // No default here: server-js applies `openid profile email offline_access` when unset.
     scope: z
       .string()
       .regex(/\bopenid\b/, 'Must contain openid')
-      .optional()
-      .default('openid profile email'),
+      .optional(),
     response_mode: z.string().optional(),
   });
 };

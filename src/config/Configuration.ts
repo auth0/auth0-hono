@@ -95,7 +95,6 @@ export interface Configuration {
    *
    * @default {
    *  response_type: 'id_token',
-   *  scope: 'openid profile email',
    *  response_mode: 'form_post',
    * }
    */
